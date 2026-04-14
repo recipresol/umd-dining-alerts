@@ -1,0 +1,65 @@
+name: UMD Dining Alerts
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 15:00 UTC = 11:00 AM America/New_York during daylight saving time.
+    - cron: "0 15 * * *"
+
+jobs:
+  check-menu:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run menu check
+        id: menu_check
+        env:
+          UMD_DINING_FAVORITES: ${{ secrets.UMD_DINING_FAVORITES }}
+        run: |
+          python scripts/check_menu.py > menu-result.json
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          payload = json.loads(Path("menu-result.json").read_text())
+
+          github_output = Path(os.environ["GITHUB_OUTPUT"])
+          with github_output.open("a", encoding="utf-8") as fh:
+              fh.write(f"matched={str(payload['matched']).lower()}\n")
+              fh.write("subject<<EOF\n")
+              fh.write(payload["subject"] + "\n")
+              fh.write("EOF\n")
+              fh.write("body<<EOF\n")
+              fh.write(payload["body"] + "\n")
+              fh.write("EOF\n")
+
+          print(json.dumps(payload, indent=2))
+          PY
+
+      - name: Send email alert
+        if: steps.menu_check.outputs.matched == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.ALERT_EMAIL_FROM }}
+          password: ${{ secrets.GMAIL_APP_PASSWORD }}
+          subject: ${{ steps.menu_check.outputs.subject }}
+          to: ${{ secrets.ALERT_EMAIL_TO }}
+          from: ${{ secrets.ALERT_EMAIL_FROM }}
+          body: ${{ steps.menu_check.outputs.body }}
